@@ -1,5 +1,6 @@
 package tomato_live.order;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -7,6 +8,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.util.List;
 import java.util.UUID;
+import java.math.BigDecimal;
+import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,8 +20,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
 import tomato_live.auth.JwtTokenService;
+import tomato_live.dispatch.DispatchWorker;
 import tomato_live.restaurant.RestaurantEntity;
 import tomato_live.restaurant.RestaurantRepository;
+import tomato_live.rider.RiderEntity;
+import tomato_live.rider.RiderRepository;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -35,6 +41,12 @@ class OrderApiIntegrationTests {
 
     @Autowired
     private RestaurantRepository restaurantRepository;
+
+    @Autowired
+    private RiderRepository riderRepository;
+
+    @Autowired
+    private DispatchWorker dispatchWorker;
 
     @BeforeEach
     void addRestaurant() {
@@ -182,6 +194,62 @@ class OrderApiIntegrationTests {
         mockMvc.perform(get("/api/orders/{id}", orderId)
                         .header("Authorization", "Bearer " + otherCustomerToken))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void orderCompletesTheFullLifecycleThroughRestaurantAndRiderApis() throws Exception {
+        String restaurantId = "lifecycle-restaurant-" + UUID.randomUUID();
+        restaurantRepository.saveAndFlush(new RestaurantEntity(restaurantId, "Lifecycle restaurant",
+                new BigDecimal("80.000000"), new BigDecimal("170.000000"), true));
+        String riderId = UUID.randomUUID().toString();
+        RiderEntity rider = new RiderEntity(riderId, "Lifecycle rider", 1);
+        rider.updateLocation(new BigDecimal("80.000000"), new BigDecimal("170.000000"), Instant.now());
+        riderRepository.saveAndFlush(rider);
+
+        String customerToken = jwtTokenService.createToken(UUID.randomUUID().toString(), List.of("CUSTOMER"));
+        String restaurantToken = jwtTokenService.createToken(restaurantId, List.of("RESTAURANT"));
+        String riderToken = jwtTokenService.createToken(riderId, List.of("RIDER"));
+        MvcResult created = mockMvc.perform(post("/api/orders")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(validRequest("8.50", restaurantId)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PLACED"))
+                .andReturn();
+        String orderId = created.getResponse().getContentAsString()
+                .replaceAll("(?s).*\\\"id\\\":\\\"([^\\\"]+)\\\".*", "$1");
+
+        dispatchWorker.pollQueue();
+        MvcResult offers = mockMvc.perform(get("/api/riders/{id}/offers", riderId)
+                        .header("Authorization", "Bearer " + riderToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.offers[0].order_id").value(orderId))
+                .andReturn();
+        String offerId = offers.getResponse().getContentAsString()
+                .replaceAll("(?s).*\\\"offer_id\\\":\\\"([^\\\"]+)\\\".*", "$1");
+        mockMvc.perform(post("/api/riders/{id}/offers/{offerId}/accept", riderId, offerId)
+                        .header("Authorization", "Bearer " + riderToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"));
+
+        transition(orderId, restaurantToken, "ACCEPTED");
+        transition(orderId, restaurantToken, "READY");
+        transition(orderId, riderToken, "PICKED_UP");
+        transition(orderId, riderToken, "DELIVERED");
+
+        assertThat(orderRepository.findById(UUID.fromString(orderId)).orElseThrow().getStatus())
+                .isEqualTo(OrderStatus.DELIVERED);
+        assertThat(riderRepository.findById(riderId).orElseThrow().getActiveOrderCount()).isZero();
+    }
+
+    private void transition(String orderId, String token, String target) throws Exception {
+        mockMvc.perform(post("/api/orders/{id}/status", orderId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"" + target + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value(target));
     }
 
     private String validRequest(String unitPrice) {

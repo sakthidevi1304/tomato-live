@@ -161,6 +161,58 @@ class DispatchConcurrencyIntegrationTests {
         assertThat(riderRepository.findById(offer.getRiderId()).orElseThrow().getActiveOrderCount()).isZero();
     }
 
+    @Test
+    void differentRidersRacingForOneOrderCannotBothBeAssigned() throws Exception {
+        Fixture fixture = createFixture(true);
+        dispatchWorker.pollQueue();
+        RiderOfferEntity activeOffer = offerRepository.findAll().stream()
+                .filter(offer -> offer.getOrderId().equals(fixture.orderId()))
+                .findFirst().orElseThrow();
+        String otherRiderId = fixture.riderIds().stream()
+                .filter(id -> !id.equals(activeOffer.getRiderId())).findFirst().orElseThrow();
+        DispatchJobEntity job = jobRepository.findAll().stream()
+                .filter(candidate -> candidate.getOrderId().equals(fixture.orderId()))
+                .findFirst().orElseThrow();
+        RiderOfferEntity competingOffer = offerRepository.saveAndFlush(new RiderOfferEntity(
+                job.getId(), fixture.orderId(), otherRiderId, Instant.now().plusSeconds(30)));
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        Callable<Integer> activeRiderRequest = () -> acceptAtStartGate(
+                ready, start, activeOffer.getRiderId(), activeOffer.getId());
+        Callable<Integer> competingRiderRequest = () -> acceptAtStartGate(
+                ready, start, otherRiderId, competingOffer.getId());
+        try {
+            Future<Integer> active = executor.submit(activeRiderRequest);
+            Future<Integer> competing = executor.submit(competingRiderRequest);
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            assertThat(active.get(20, TimeUnit.SECONDS)).isEqualTo(200);
+            assertThat(competing.get(20, TimeUnit.SECONDS)).isEqualTo(409);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertThat(orderRepository.findById(fixture.orderId()).orElseThrow().getRiderId())
+                .isEqualTo(activeOffer.getRiderId());
+        assertThat(riderRepository.findAllById(fixture.riderIds()).stream()
+                .filter(rider -> rider.getActiveOrderCount() > 0).count()).isEqualTo(1);
+    }
+
+    private int acceptAtStartGate(CountDownLatch ready, CountDownLatch start,
+                                  String riderId, UUID offerId) throws Exception {
+        ready.countDown();
+        if (!start.await(10, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("Concurrent request start timed out.");
+        }
+        String token = jwtTokenService.createToken(riderId, List.of("RIDER"));
+        return mockMvc.perform(post("/api/riders/{id}/offers/{offerId}/accept", riderId, offerId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andReturn().getResponse().getStatus();
+    }
+
     private Fixture createFixture(boolean twoRiders) {
         testRestaurantId = UUID.randomUUID().toString();
         restaurantRepository.saveAndFlush(new RestaurantEntity(testRestaurantId, "Concurrency test restaurant",
