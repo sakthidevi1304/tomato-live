@@ -42,6 +42,7 @@ import tomato_live.rider.RiderEntity;
 import tomato_live.rider.RiderLocationRequest;
 import tomato_live.rider.RiderLocationService;
 import tomato_live.rider.RiderRepository;
+import tomato_live.payment.PaymentTestSupport;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"app.dispatch.poll-interval-ms=60000", "app.tracking.heartbeat-ms=250"})
@@ -110,6 +111,7 @@ class OrderTrackingIntegrationTests {
                 new CreateOrderRequest.OrderItemRequest("Tracked meal", 1, new BigDecimal("8.50"))));
         testOrderId = orderService.createOrder(customerId, UUID.randomUUID().toString(), createRequest)
                 .order().id();
+        PaymentTestSupport.markPaidAndQueue(orderRepository, jobRepository, testOrderId);
         dispatchWorker.pollQueue();
         var offer = offerRepository.findCurrentByRiderId(riderId, Instant.now()).getFirst();
         riderOfferService.acceptOffer(riderId, offer.getId(), riderId);

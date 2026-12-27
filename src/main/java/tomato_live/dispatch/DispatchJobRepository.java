@@ -26,4 +26,8 @@ public interface DispatchJobRepository extends JpaRepository<DispatchJobEntity, 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select job from DispatchJobEntity job where job.id = :id")
     Optional<DispatchJobEntity> findByIdForUpdate(@Param("id") UUID id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select job from DispatchJobEntity job where job.orderId = :orderId")
+    Optional<DispatchJobEntity> findByOrderIdForUpdate(@Param("orderId") UUID orderId);
 }

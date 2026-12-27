@@ -17,6 +17,8 @@ import org.springframework.security.config.annotation.method.configuration.Enabl
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
@@ -31,6 +33,11 @@ import tomato_live.common.ApiErrorWriter;
 @EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfig {
+
+    @Bean
+    PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder(12);
+    }
 
     @Bean
     SecretKey jwtSecretKey(@Value("${app.security.jwt.secret}") String encodedSecret) {
@@ -82,6 +89,9 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health", "/docs", "/docs/**", "/swagger-ui/**",
                                 "/v3/api-docs/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/payments/webhook").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/register/customer", "/api/auth/login")
+                        .permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/auth/credentials").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/orders").hasRole("CUSTOMER")
                         .requestMatchers(HttpMethod.POST, "/api/orders/*/status")
                         .hasAnyRole("CUSTOMER", "RESTAURANT", "RIDER", "ADMIN")

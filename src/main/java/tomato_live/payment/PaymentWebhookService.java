@@ -18,6 +18,9 @@ import org.springframework.util.StringUtils;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tomato_live.common.ApiException;
+import tomato_live.dispatch.DispatchJobEntity;
+import tomato_live.dispatch.DispatchJobRepository;
+import tomato_live.order.OrderStatus;
 import tomato_live.order.OrderEntity;
 import tomato_live.order.OrderRepository;
 import tomato_live.order.PaymentStatus;
@@ -33,6 +36,7 @@ public class PaymentWebhookService {
     private final PaymentWebhookRequestRepository requestRepository;
     private final PaymentWebhookEventRepository eventRepository;
     private final OrderRepository orderRepository;
+    private final DispatchJobRepository dispatchJobRepository;
 
     public PaymentWebhookService(
             @Value("${app.payment.webhook.secret}") String secret,
@@ -40,7 +44,8 @@ public class PaymentWebhookService {
             ObjectMapper objectMapper,
             PaymentWebhookRequestRepository requestRepository,
             PaymentWebhookEventRepository eventRepository,
-            OrderRepository orderRepository) {
+            OrderRepository orderRepository,
+            DispatchJobRepository dispatchJobRepository) {
         if (!StringUtils.hasText(secret)) {
             throw new IllegalStateException("PAYMENT_WEBHOOK_SECRET must be configured.");
         }
@@ -50,6 +55,7 @@ public class PaymentWebhookService {
         this.requestRepository = requestRepository;
         this.eventRepository = eventRepository;
         this.orderRepository = orderRepository;
+        this.dispatchJobRepository = dispatchJobRepository;
     }
 
     @Transactional
@@ -63,6 +69,15 @@ public class PaymentWebhookService {
         }
         String payloadHash = sha256(rawBody);
         if (eventRepository.claim(event.eventId(), event.orderId(), event.eventType(), payloadHash) == 0) {
+            String storedPayloadHash = eventRepository.findPayloadHashByEventId(event.eventId())
+                    .orElseThrow(() -> new ApiException(HttpStatus.CONFLICT,
+                            "Webhook event could not be verified as a duplicate."));
+            if (!MessageDigest.isEqual(
+                    payloadHash.getBytes(StandardCharsets.US_ASCII),
+                    storedPayloadHash.getBytes(StandardCharsets.US_ASCII))) {
+                throw new ApiException(HttpStatus.CONFLICT,
+                        "Webhook event ID was already used with a different payload.");
+            }
             return new PaymentWebhookResponse(event.eventId(), true, "DUPLICATE");
         }
 
@@ -72,6 +87,12 @@ public class PaymentWebhookService {
             throw new ApiException(HttpStatus.CONFLICT, "Order payment is already final.");
         }
         order.setPaymentStatus(event.paymentStatus());
+        if (event.paymentStatus() == PaymentStatus.SUCCEEDED
+                && order.getStatus() != OrderStatus.CANCELLED
+                && order.getStatus() != OrderStatus.DELIVERED) {
+            dispatchJobRepository.findByOrderIdForUpdate(order.getId())
+                    .orElseGet(() -> dispatchJobRepository.save(new DispatchJobEntity(order.getId())));
+        }
         return new PaymentWebhookResponse(event.eventId(), false, event.paymentStatus().name());
     }
 

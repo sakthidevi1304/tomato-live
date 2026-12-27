@@ -27,6 +27,7 @@ import tomato_live.order.OrderEntity;
 import tomato_live.order.OrderIdempotencyRepository;
 import tomato_live.order.OrderRepository;
 import tomato_live.order.OrderService;
+import tomato_live.payment.PaymentTestSupport;
 import tomato_live.restaurant.RestaurantEntity;
 import tomato_live.restaurant.RestaurantRepository;
 import tomato_live.rider.RiderEntity;
@@ -91,12 +92,7 @@ class DispatchConcurrencyIntegrationTests {
     @Test
     void simultaneousAcceptRequestsAssignTheOrderToOnlyOneRider() throws Exception {
         Fixture fixture = createFixture(true);
-        dispatchWorker.pollQueue();
-        List<RiderOfferEntity> offers = offerRepository.findAll().stream()
-                .filter(offer -> offer.getOrderId().equals(fixture.orderId()))
-                .toList();
-        assertThat(offers).hasSize(1);
-        RiderOfferEntity activeOffer = offers.getFirst();
+        RiderOfferEntity activeOffer = awaitOffer(fixture.orderId());
         String assignedRiderId = activeOffer.getRiderId();
         String otherRiderId = fixture.riderIds().stream()
                 .filter(id -> !id.equals(assignedRiderId)).findFirst().orElseThrow();
@@ -142,10 +138,7 @@ class DispatchConcurrencyIntegrationTests {
     @Test
     void acceptingAnExpiredOfferReturnsGoneAndDoesNotAssignTheOrder() throws Exception {
         Fixture fixture = createFixture(false);
-        dispatchWorker.pollQueue();
-        RiderOfferEntity offer = offerRepository.findAll().stream()
-                .filter(candidate -> candidate.getOrderId().equals(fixture.orderId()))
-                .findFirst().orElseThrow();
+        RiderOfferEntity offer = awaitOffer(fixture.orderId());
         offer.setExpiresAt(Instant.now().minusSeconds(1));
         offerRepository.saveAndFlush(offer);
         String token = jwtTokenService.createToken(offer.getRiderId(), List.of("RIDER"));
@@ -164,10 +157,7 @@ class DispatchConcurrencyIntegrationTests {
     @Test
     void differentRidersRacingForOneOrderCannotBothBeAssigned() throws Exception {
         Fixture fixture = createFixture(true);
-        dispatchWorker.pollQueue();
-        RiderOfferEntity activeOffer = offerRepository.findAll().stream()
-                .filter(offer -> offer.getOrderId().equals(fixture.orderId()))
-                .findFirst().orElseThrow();
+        RiderOfferEntity activeOffer = awaitOffer(fixture.orderId());
         String otherRiderId = fixture.riderIds().stream()
                 .filter(id -> !id.equals(activeOffer.getRiderId())).findFirst().orElseThrow();
         DispatchJobEntity job = jobRepository.findAll().stream()
@@ -213,6 +203,19 @@ class DispatchConcurrencyIntegrationTests {
                 .andReturn().getResponse().getStatus();
     }
 
+    private RiderOfferEntity awaitOffer(UUID orderId) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            RiderOfferEntity offer = offerRepository.findAll().stream()
+                    .filter(candidate -> candidate.getOrderId().equals(orderId))
+                    .findFirst().orElse(null);
+            if (offer != null) return offer;
+            dispatchWorker.pollQueue();
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Dispatch did not create an offer for the test order.");
+    }
+
     private Fixture createFixture(boolean twoRiders) {
         testRestaurantId = UUID.randomUUID().toString();
         restaurantRepository.saveAndFlush(new RestaurantEntity(testRestaurantId, "Concurrency test restaurant",
@@ -227,6 +230,7 @@ class DispatchConcurrencyIntegrationTests {
                         new BigDecimal("12.00"))));
         testOrderId = orderService.createOrder(UUID.randomUUID().toString(),
                 UUID.randomUUID().toString(), request).order().id();
+        PaymentTestSupport.markPaidAndQueue(orderRepository, jobRepository, testOrderId);
         return new Fixture(testOrderId, testRiderIds);
     }
 

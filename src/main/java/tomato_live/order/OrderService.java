@@ -20,6 +20,9 @@ import org.springframework.util.StringUtils;
 import tomato_live.common.ApiException;
 import tomato_live.dispatch.DispatchJobEntity;
 import tomato_live.dispatch.DispatchJobRepository;
+import tomato_live.dispatch.OfferStatus;
+import tomato_live.dispatch.RiderOfferEntity;
+import tomato_live.dispatch.RiderOfferRepository;
 import tomato_live.restaurant.RestaurantEntity;
 import tomato_live.restaurant.RestaurantRepository;
 import tomato_live.rider.RiderEntity;
@@ -35,6 +38,7 @@ public class OrderService {
     private final OrderIdempotencyRepository idempotencyRepository;
     private final RestaurantRepository restaurantRepository;
     private final DispatchJobRepository dispatchJobRepository;
+    private final RiderOfferRepository riderOfferRepository;
     private final RiderRepository riderRepository;
     private final ApplicationEventPublisher eventPublisher;
 
@@ -42,12 +46,14 @@ public class OrderService {
                         OrderIdempotencyRepository idempotencyRepository,
                         RestaurantRepository restaurantRepository,
                         DispatchJobRepository dispatchJobRepository,
+                        RiderOfferRepository riderOfferRepository,
                         RiderRepository riderRepository,
                         ApplicationEventPublisher eventPublisher) {
         this.orderRepository = orderRepository;
         this.idempotencyRepository = idempotencyRepository;
         this.restaurantRepository = restaurantRepository;
         this.dispatchJobRepository = dispatchJobRepository;
+        this.riderOfferRepository = riderOfferRepository;
         this.riderRepository = riderRepository;
         this.eventPublisher = eventPublisher;
     }
@@ -97,7 +103,6 @@ public class OrderService {
         }
         OrderEntity order = orderRepository.saveAndFlush(
                 new OrderEntity(customerId, request.restaurantId().trim(), total, items));
-        dispatchJobRepository.save(new DispatchJobEntity(order.getId()));
         idempotency.setOrderId(order.getId());
         eventPublisher.publishEvent(new OrderChangedEvent(order.getId()));
         return new CreateResult(OrderResponse.from(order), false);
@@ -160,10 +165,18 @@ public class OrderService {
         OrderStatus current = order.getStatus();
 
         if (roles.contains("ADMIN")) {
+            if (current == OrderStatus.CANCELLED && target == OrderStatus.CANCELLED) {
+                cancelDispatch(order);
+                return OrderResponse.from(order);
+            }
             requireTransition(current, target);
         } else if (roles.contains("CUSTOMER")) {
             if (!order.getCustomerId().equals(actorId)) {
                 throw new ApiException(HttpStatus.NOT_FOUND, "Order was not found.");
+            }
+            if (current == OrderStatus.CANCELLED && target == OrderStatus.CANCELLED) {
+                cancelDispatch(order);
+                return OrderResponse.from(order);
             }
             if (target != OrderStatus.CANCELLED || current != OrderStatus.PLACED) {
                 throw new ApiException(HttpStatus.CONFLICT,
@@ -172,6 +185,10 @@ public class OrderService {
         } else if (roles.contains("RESTAURANT")) {
             if (!order.getRestaurantId().equals(actorId)) {
                 throw new ApiException(HttpStatus.NOT_FOUND, "Order was not found.");
+            }
+            if (current == OrderStatus.CANCELLED && target == OrderStatus.CANCELLED) {
+                cancelDispatch(order);
+                return OrderResponse.from(order);
             }
             if (target != OrderStatus.ACCEPTED && target != OrderStatus.READY
                     && target != OrderStatus.CANCELLED) {
@@ -192,6 +209,15 @@ public class OrderService {
             throw new ApiException(HttpStatus.FORBIDDEN, "A supported role is required.");
         }
 
+        if ((target == OrderStatus.ACCEPTED || target == OrderStatus.READY)
+                && order.getPaymentStatus() != PaymentStatus.SUCCEEDED) {
+            throw new ApiException(HttpStatus.CONFLICT,
+                    "Order payment must succeed before the order can be accepted or marked ready.");
+        }
+
+        if (target == OrderStatus.CANCELLED) {
+            cancelDispatch(order);
+        }
         if ((target == OrderStatus.DELIVERED || target == OrderStatus.CANCELLED)
                 && order.getRiderId() != null) {
             RiderEntity assignedRider = riderRepository.findByIdForUpdate(order.getRiderId())
@@ -201,6 +227,16 @@ public class OrderService {
         order.setStatus(target);
         eventPublisher.publishEvent(new OrderChangedEvent(order.getId()));
         return OrderResponse.from(order);
+    }
+
+    private void cancelDispatch(OrderEntity order) {
+        // Match offer expiry/acceptance lock order before locking the dispatch job.
+        riderOfferRepository.findPendingByOrderIdForUpdate(order.getId());
+        dispatchJobRepository.findByOrderIdForUpdate(order.getId())
+                .ifPresent(DispatchJobEntity::complete);
+        List<RiderOfferEntity> pendingOffers = riderOfferRepository
+                .findPendingByOrderIdForUpdate(order.getId());
+        pendingOffers.forEach(offer -> offer.setStatus(OfferStatus.CANCELLED));
     }
 
     private void requireTransition(OrderStatus current, OrderStatus target) {

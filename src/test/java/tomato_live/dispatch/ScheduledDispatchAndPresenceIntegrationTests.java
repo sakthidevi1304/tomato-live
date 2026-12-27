@@ -19,6 +19,7 @@ import tomato_live.restaurant.RestaurantEntity;
 import tomato_live.restaurant.RestaurantRepository;
 import tomato_live.rider.RiderEntity;
 import tomato_live.rider.RiderRepository;
+import tomato_live.payment.PaymentTestSupport;
 
 @SpringBootTest(properties = {
         "app.dispatch.enabled=true",
@@ -52,6 +53,7 @@ class ScheduledDispatchAndPresenceIntegrationTests {
                         new CreateOrderRequest.OrderItemRequest("Scheduled meal", 1,
                                 new BigDecimal("12.00")))))
                 .order().id();
+        PaymentTestSupport.markPaidAndQueue(orderRepository, jobRepository, orderId);
 
         await(() -> offerRepository.findAll().stream()
                 .anyMatch(offer -> offer.getOrderId().equals(orderId)), 5_000);

@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tomato_live.order.OrderEntity;
 import tomato_live.order.OrderRepository;
 import tomato_live.order.OrderStatus;
+import tomato_live.order.PaymentStatus;
 import tomato_live.restaurant.RestaurantEntity;
 import tomato_live.restaurant.RestaurantRepository;
 import tomato_live.rider.RiderEntity;
@@ -75,6 +76,14 @@ public class DispatchWorker {
         if (order == null || order.getStatus() == OrderStatus.CANCELLED
                 || order.getStatus() == OrderStatus.DELIVERED) {
             job.complete();
+            return;
+        }
+        if (order.getPaymentStatus() != PaymentStatus.SUCCEEDED) {
+            if (order.getPaymentStatus() == PaymentStatus.FAILED) {
+                job.complete();
+            } else {
+                job.requeue(now.plus(NO_RIDER_RETRY));
+            }
             return;
         }
         RestaurantEntity restaurant = restaurantRepository.findById(order.getRestaurantId()).orElse(null);

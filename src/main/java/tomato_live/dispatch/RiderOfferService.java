@@ -11,6 +11,7 @@ import tomato_live.common.ApiException;
 import tomato_live.order.OrderEntity;
 import tomato_live.order.OrderRepository;
 import tomato_live.order.OrderStatus;
+import tomato_live.order.PaymentStatus;
 import tomato_live.rider.RiderEntity;
 import tomato_live.rider.RiderRepository;
 import tomato_live.tracking.OrderChangedEvent;
@@ -48,16 +49,24 @@ public class RiderOfferService {
     @Transactional
     public OfferAcceptanceResponse acceptOffer(String riderId, UUID offerId, String actorId) {
         requireOwnRiderId(riderId, actorId);
+        UUID orderId = offerRepository.findOrderIdByIdAndRiderId(offerId, riderId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Offer was not found."));
+        OrderEntity order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Order was not found."));
         RiderOfferEntity offer = offerRepository.findByIdForUpdate(offerId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Offer was not found."));
         if (!offer.getRiderId().equals(riderId)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "Offer was not found.");
         }
+        if (order.getPaymentStatus() != PaymentStatus.SUCCEEDED) {
+            throw new ApiException(HttpStatus.CONFLICT,
+                    "Order payment must succeed before a rider can accept an offer.");
+        }
 
         if (offer.getStatus() == OfferStatus.ACCEPTED) {
-            OrderEntity alreadyAssigned = orderRepository.findById(offer.getOrderId())
-                    .orElseThrow(() -> new IllegalStateException("Accepted offer order was not found."));
-            if (riderId.equals(alreadyAssigned.getRiderId())) {
+            if (riderId.equals(order.getRiderId())
+                    && order.getStatus() != OrderStatus.CANCELLED
+                    && order.getStatus() != OrderStatus.DELIVERED) {
                 return new OfferAcceptanceResponse(offer.getId(), offer.getOrderId(), "ACCEPTED");
             }
             throw new ApiException(HttpStatus.CONFLICT, "Offer is no longer available.");
@@ -77,8 +86,9 @@ public class RiderOfferService {
             throw new ApiException(HttpStatus.GONE, "Offer has expired.");
         }
 
-        OrderEntity order = orderRepository.findByIdForUpdate(offer.getOrderId())
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Order was not found."));
+        if (!order.getId().equals(offer.getOrderId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "Offer is no longer available for this order.");
+        }
         if (order.getRiderId() != null || order.getStatus() == OrderStatus.CANCELLED
                 || order.getStatus() == OrderStatus.DELIVERED) {
             throw new ApiException(HttpStatus.CONFLICT, "Order is no longer available for assignment.");

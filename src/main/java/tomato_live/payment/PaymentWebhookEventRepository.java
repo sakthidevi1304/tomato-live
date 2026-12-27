@@ -1,5 +1,6 @@
 package tomato_live.payment;
 
+import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -18,4 +19,7 @@ public interface PaymentWebhookEventRepository extends JpaRepository<PaymentWebh
               @Param("orderId") java.util.UUID orderId,
               @Param("eventType") String eventType,
               @Param("payloadHash") String payloadHash);
+
+    @Query("select event.payloadHash from PaymentWebhookEvent event where event.eventId = :eventId")
+    Optional<String> findPayloadHashByEventId(@Param("eventId") String eventId);
 }

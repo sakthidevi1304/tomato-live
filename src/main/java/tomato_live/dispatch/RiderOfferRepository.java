@@ -16,6 +16,16 @@ public interface RiderOfferRepository extends JpaRepository<RiderOfferEntity, UU
     @Query("select offer from RiderOfferEntity offer where offer.id = :id")
     Optional<RiderOfferEntity> findByIdForUpdate(@Param("id") UUID id);
 
+    @Query("select offer.orderId from RiderOfferEntity offer "
+            + "where offer.id = :id and offer.riderId = :riderId")
+    Optional<UUID> findOrderIdByIdAndRiderId(@Param("id") UUID id,
+                                             @Param("riderId") String riderId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select offer from RiderOfferEntity offer where offer.orderId = :orderId "
+            + "and offer.status = tomato_live.dispatch.OfferStatus.PENDING")
+    List<RiderOfferEntity> findPendingByOrderIdForUpdate(@Param("orderId") UUID orderId);
+
     @Query(value = """
             SELECT offer.*
             FROM rider_offers offer

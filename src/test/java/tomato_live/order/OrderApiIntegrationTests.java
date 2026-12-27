@@ -25,6 +25,8 @@ import tomato_live.restaurant.RestaurantEntity;
 import tomato_live.restaurant.RestaurantRepository;
 import tomato_live.rider.RiderEntity;
 import tomato_live.rider.RiderRepository;
+import tomato_live.payment.PaymentWebhookService;
+import tomato_live.payment.PaymentTestSupport;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -47,6 +49,9 @@ class OrderApiIntegrationTests {
 
     @Autowired
     private DispatchWorker dispatchWorker;
+
+    @Autowired
+    private PaymentWebhookService paymentWebhookService;
 
     @BeforeEach
     void addRestaurant() {
@@ -156,6 +161,8 @@ class OrderApiIntegrationTests {
         String orderId = created.getResponse().getContentAsString()
                 .replaceAll("(?s).*\\\"id\\\":\\\"([^\\\"]+)\\\".*", "$1");
 
+        PaymentTestSupport.deliverSucceeded(paymentWebhookService, UUID.fromString(orderId));
+
         mockMvc.perform(post("/api/orders/{id}/status", orderId)
                         .header("Authorization", "Bearer " + restaurantToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -219,6 +226,8 @@ class OrderApiIntegrationTests {
                 .andReturn();
         String orderId = created.getResponse().getContentAsString()
                 .replaceAll("(?s).*\\\"id\\\":\\\"([^\\\"]+)\\\".*", "$1");
+
+        PaymentTestSupport.deliverSucceeded(paymentWebhookService, UUID.fromString(orderId));
 
         dispatchWorker.pollQueue();
         MvcResult offers = mockMvc.perform(get("/api/riders/{id}/offers", riderId)

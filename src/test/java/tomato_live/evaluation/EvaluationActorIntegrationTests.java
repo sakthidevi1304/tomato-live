@@ -18,6 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 import tomato_live.customer.CustomerRepository;
 import tomato_live.restaurant.RestaurantRepository;
 import tomato_live.rider.RiderRepository;
+import tomato_live.payment.PaymentWebhookService;
+import tomato_live.payment.PaymentTestSupport;
 
 @SpringBootTest(properties = "app.evaluation.actors.enabled=true")
 @AutoConfigureMockMvc
@@ -27,6 +29,7 @@ class EvaluationActorIntegrationTests {
     @Autowired private RiderRepository riderRepository;
     @Autowired private RestaurantRepository restaurantRepository;
     @Autowired private CustomerRepository customerRepository;
+    @Autowired private PaymentWebhookService paymentWebhookService;
 
     @Test
     void createsPersistedActorsWithTokensCapacityAndUsableRoleTokens() throws Exception {
@@ -74,6 +77,7 @@ class EvaluationActorIntegrationTests {
                 .andExpect(jsonPath("$.status").value("PLACED"))
                 .andReturn();
         String orderId = firstProperty(orderResult.getResponse().getContentAsString(), "id");
+        PaymentTestSupport.deliverSucceeded(paymentWebhookService, java.util.UUID.fromString(orderId));
         mockMvc.perform(post("/api/orders/{id}/status", orderId)
                         .header("Authorization", "Bearer " + restaurantToken)
                         .contentType(MediaType.APPLICATION_JSON)

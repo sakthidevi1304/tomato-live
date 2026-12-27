@@ -22,6 +22,8 @@ import tomato_live.order.OrderService;
 import tomato_live.order.OrderStatus;
 import tomato_live.restaurant.RestaurantEntity;
 import tomato_live.restaurant.RestaurantRepository;
+import tomato_live.payment.PaymentWebhookService;
+import tomato_live.payment.PaymentTestSupport;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -41,6 +43,9 @@ class SupportIntegrationTests {
 
     @Autowired
     private RestaurantRepository restaurantRepository;
+
+    @Autowired
+    private PaymentWebhookService paymentWebhookService;
 
     private UUID orderId;
     private String customerId;
@@ -88,6 +93,7 @@ class SupportIntegrationTests {
 
     @Test
     void delayQuestionUsesCurrentStageAndDoesNotInventAnEta() throws Exception {
+        PaymentTestSupport.deliverSucceeded(paymentWebhookService, orderId);
         String restaurantToken = jwtTokenService.createToken(restaurantId, List.of("RESTAURANT"));
         orderService.updateStatus(orderId, OrderStatus.ACCEPTED, jwtDecoder.decode(restaurantToken));
         String customerToken = jwtTokenService.createToken(customerId, List.of("CUSTOMER"));

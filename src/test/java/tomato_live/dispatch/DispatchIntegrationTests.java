@@ -16,6 +16,8 @@ import tomato_live.common.ApiException;
 import tomato_live.order.CreateOrderRequest;
 import tomato_live.order.OrderResponse;
 import tomato_live.order.OrderService;
+import tomato_live.dispatch.DispatchJobRepository;
+import tomato_live.payment.PaymentTestSupport;
 import tomato_live.restaurant.RestaurantEntity;
 import tomato_live.restaurant.RestaurantRepository;
 import tomato_live.rider.RiderEntity;
@@ -38,6 +40,12 @@ class DispatchIntegrationTests {
 
     @Autowired
     private RiderOfferRepository riderOfferRepository;
+
+    @Autowired
+    private DispatchJobRepository dispatchJobRepository;
+
+    @Autowired
+    private tomato_live.order.OrderRepository orderRepository;
 
     @Test
     void nearestAvailableRiderReceivesAThirtySecondOffer() {
@@ -122,8 +130,10 @@ class DispatchIntegrationTests {
         CreateOrderRequest request = new CreateOrderRequest(restaurantId, List.of(
                 new CreateOrderRequest.OrderItemRequest("Dispatch test meal", 1,
                         new BigDecimal("12.00"))));
-        return orderService.createOrder(UUID.randomUUID().toString(), UUID.randomUUID().toString(), request)
-                .order();
+        OrderResponse order = orderService.createOrder(UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(), request).order();
+        PaymentTestSupport.markPaidAndQueue(orderRepository, dispatchJobRepository, order.id());
+        return order;
     }
 
     @Autowired

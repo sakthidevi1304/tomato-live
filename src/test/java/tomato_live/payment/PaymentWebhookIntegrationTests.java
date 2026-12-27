@@ -123,7 +123,7 @@ class PaymentWebhookIntegrationTests {
     }
 
     @Test
-    void sameEventWithFreshSignatureIsAcknowledgedButNotReprocessed() throws Exception {
+    void sameEventIdWithMatchingPayloadAndFreshSignatureIsAcknowledgedAsDuplicate() throws Exception {
         String eventId = "evt_" + UUID.randomUUID();
         String body = body(eventId, "payment.succeeded");
         long firstTimestamp = Instant.now().getEpochSecond();
@@ -141,6 +141,32 @@ class PaymentWebhookIntegrationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.duplicate").value(true))
                 .andExpect(jsonPath("$.status").value("DUPLICATE"));
+
+        assertThat(eventRepository.count()).isEqualTo(1);
+        assertThat(orderRepository.findById(orderId).orElseThrow().getPaymentStatus())
+                .isEqualTo(PaymentStatus.SUCCEEDED);
+    }
+
+    @Test
+    void sameEventIdWithDifferentPayloadIsRejectedAsConflict() throws Exception {
+        String eventId = "evt_" + UUID.randomUUID();
+        String originalBody = body(eventId, "payment.succeeded");
+        String conflictingBody = body(eventId, "payment.failed");
+        long timestamp = Instant.now().getEpochSecond();
+
+        mockMvc.perform(post("/api/payments/webhook")
+                        .header("X-Signature", signature(timestamp, originalBody))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(originalBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.duplicate").value(false));
+
+        mockMvc.perform(post("/api/payments/webhook")
+                        .header("X-Signature", signature(timestamp + 1, conflictingBody))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(conflictingBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409));
 
         assertThat(eventRepository.count()).isEqualTo(1);
         assertThat(orderRepository.findById(orderId).orElseThrow().getPaymentStatus())
